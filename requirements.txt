@@ -1,0 +1,14 @@
+opencv-python
+numpy
+pandas
+matplotlib
+moviepy==1.0.3
+librosa
+webrtcvad
+openai-whisper
+spacy
+transformers
+torch
+tqdm
+Pillow
+# after install: python -m spacy download en_core_web_sm

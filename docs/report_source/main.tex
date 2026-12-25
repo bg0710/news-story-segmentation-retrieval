@@ -1,0 +1,201 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{lmodern}
+\usepackage[T1]{fontenc}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{siunitx}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\usepackage{float}
+\graphicspath{{fig/}}
+\captionsetup{font=small,labelfont=bf}
+\setlength{\parskip}{4pt}
+\setlength{\parindent}{0pt}
+
+\title{\textbf{Multimodal News Story Segmentation and Keyword-Based Retrieval from Broadcast Video}\\[4pt]
+\large Technical Report}
+\author{Bhargab Gogoi, with Darsana Phukan, Himasree Haloi and Pallab Sonowal\\[3pt]
+\small Supervisor: Dr.\ Pranabjyoti Haloi\\
+\small B.Tech final-year project, Department of Electrical Engineering, Jorhat Engineering College, 2024--25\\
+\small \href{https://github.com/bg0710/news-story-segmentation-retrieval}{github.com/bg0710/news-story-segmentation-retrieval}}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent Hour-long TV news recordings mix many stories with commercial breaks, which makes a single story hard to find. This report describes a five-stage pipeline that turns such a recording into a searchable story library, combining visual, audio and language cues:
+\begin{enumerate}
+\item Commercials are removed by tracking the channel's dominant caption box.
+\item The news is split at speech pauses (WebRTC VAD) that coincide with a change of picture.
+\item The clips are merged into stories by matching named entities in their Whisper transcripts, with a five-clip look-ahead.
+\item Each story is summarised with BART, titled and thumbnailed.
+\item A Tkinter GUI lets the user search and play the stories.
+\end{enumerate}
+On eight recordings, commercial removal reached a precision of 0.83 and a recall of 0.86. On a fully annotated recording, five of the six stories produced (83.3\,\%) contained a single topic, and clip-level merging reached an F1 of 0.90.
+\end{abstract}
+
+% ------------------------------------------------------------------
+\section{Introduction}
+Broadcast news is long and only loosely structured: anchors, field reports, tickers, split screens and commercial breaks follow one another with no markers between stories. Earlier work on Indian news channels segmented shots with colour histograms and edge features, separated news from commercials by the amount of on-screen text, and grouped shots into stories by OCR keywords~\cite{haloi2019unsup,haloi2019text,haloi2020shot}. This project keeps the text-box idea for commercial detection, but moves story segmentation to the \emph{audio} and \emph{language} channels. Pauses in speech mark candidate boundaries, and a modern ASR model (Whisper) plus named-entity recognition decide which clips belong together. The output is a library of story files with titles, summaries, keywords and thumbnails, browsable through a GUI.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{pipeline.png}
+\caption{The five-stage pipeline.}
+\label{fig:pipe}
+\end{figure}
+
+\section{Data}
+The test material was hour-long recordings of Indian national English news channels, captured with an iBall Claro TV T18 tuner card. Each recording contains anchors, field reports, scrolling tickers and several commercial breaks. No training data or manual tags are used: every stage is rule- or model-based.
+
+% ------------------------------------------------------------------
+\section{Method}
+\subsection{Stage A: commercial removal by dominant caption box}
+News channels keep a headline strip or ticker in a fixed place for the whole bulletin; commercials do not. For each frame:
+\begin{enumerate}
+\item Compute a vertical-edge map $G_x = \partial I/\partial x$ (Sobel, $3\times3$), blur it with a $5\times5$ Gaussian and threshold it at 50.
+\item Take the external contours in the top band (10--25\,\% of the height) and the bottom band (75--90\,\%) as candidate boxes, keeping those larger than 500~px$^2$.
+\item Quantise each box to a 10-pixel grid, $\text{key} = (\lfloor x/10\rfloor, \lfloor y/10\rfloor, \lfloor w/10\rfloor, \lfloor h/10\rfloor)$, and count it.
+\end{enumerate}
+The most frequent key over the whole recording is the channel's caption box. A second pass then marks each frame as \emph{news} when the edge energy inside that box exceeds a threshold. Runs of news frames shorter than 60~s are discarded, and the rest are saved as news segments (Figure~\ref{fig:textbox}).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{textbox_presence.png}
+\caption{Caption-box presence over a full recording: long runs of 1 are news, and the gaps are commercial breaks.}
+\label{fig:textbox}
+\end{figure}
+
+\subsection{Stage B: clip segmentation at speech pauses}
+Each news segment's audio is resampled to 16~kHz mono and classified by WebRTC VAD (mode~3) in 30~ms frames. Runs of non-speech of at least 0.3~s are pauses (Figure~\ref{fig:audio}), and the midpoint of each is a candidate cut. A pause alone is not enough, because anchors pause within a story. A cut is accepted only if two conditions hold. First, the picture changes inside the clip it would close: frames sampled 1~s apart, cropped to the central 60\,\% of the height to ignore captions, must differ by a mean absolute grey level above 20. Second, the clip must be at least 10~s long. Otherwise the clip keeps growing to the next pause.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{audio_pauses.png}
+\caption{Audio of a 14-minute news segment with the detected pauses in red.}
+\label{fig:audio}
+\end{figure}
+
+\subsection{Stage C: story merging by named entities}
+Each clip is transcribed with Whisper (\texttt{base.en}). spaCy (\texttt{en\_core\_web\_sm}) extracts its PERSON, ORG, GPE, LOC and EVENT entities as the clip's keywords. The clips are then walked in order, building the current story and its keyword set:
+\begin{itemize}
+\item A clip that shares any keyword with the story joins it.
+\item A clip with no keywords is treated as a \emph{hard cut}. It closes the story and is dropped.
+\item A clip that shares nothing ends the story only if none of the next five clips (this one included) shares a keyword either. Otherwise it joins the story. This \emph{look-ahead} bridges short off-topic shots such as a studio hand-over or a reporter's sign-off.
+\end{itemize}
+Stories shorter than 60~s are discarded. Every decision is logged (Figure~\ref{fig:log}).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{merge_log.png}
+\caption{Part of the merge log: each clip, the clip it was joined to, and the shared entities.}
+\label{fig:log}
+\end{figure}
+
+\subsection{Stage D: titling and indexing}
+Each story is transcribed again. Stories with fewer than ten words are skipped. The transcript is summarised with BART (\texttt{facebook/bart-large-cnn}) in 500-word chunks of 10--60 tokens each, keeping the first three chunk summaries. The first 40 characters of the summary become the filename, the middle frame becomes the thumbnail, and filename, summary and entities are written to \texttt{news\_index.csv}.
+
+\subsection{Stage E: search GUI}
+A Tkinter browser lists each story with its title, thumbnail and summary. The search box keeps the stories whose keywords, summary or title contain any of the typed words, and a Play button opens the clip in the system player (Figure~\ref{fig:gui}).
+
+% ------------------------------------------------------------------
+\section{Results}
+\subsection{Commercial removal}
+Across eight recordings, the ground truth contained 51 news and 52 commercial segments (Table~\ref{tab:ad}). Most errors came from regional advertisements that carry their own text overlays and are kept as news, and from short transitions around breaks.
+
+\begin{table}[H]
+\centering
+\caption{Commercial removal, 8 recordings (news = positive class).}
+\label{tab:ad}
+\begin{tabular}{cccccc}
+\toprule
+TP & FP & FN & Precision & Recall & F1 \\
+\midrule
+44 & 9 & 7 & 0.83 & 0.86 & 0.85 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Clip segmentation}
+On test recording~1, the seven news segments (43.3~min in total) were split into 86 clips (Table~\ref{tab:seg}). Most boundaries fell on an anchor's pause or a change of topic.
+
+\begin{table}[H]
+\centering
+\caption{Clip segmentation, test recording 1. The average length is the duration divided by the number of clips.}
+\label{tab:seg}
+\begin{tabular}{rrr}
+\toprule
+News segment (min) & Clips & Average clip (s) \\
+\midrule
+9.23 & 16 & 34.6 \\
+3.88 & 9 & 25.9 \\
+7.28 & 15 & 29.1 \\
+5.75 & 16 & 21.6 \\
+1.08 & 4 & 16.2 \\
+1.85 & 2 & 55.5 \\
+14.20 & 24 & 35.5 \\
+\midrule
+43.27 & 86 & 30.2 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Story merging}
+Test recording~1 contains seven stories in its ground truth. The merger produced six. Five of them contain exactly one topic, which gives a story-level accuracy of 83.3\,\%. The sixth, 12:50 long, joined two stories that ran in parallel and shared entities. Treating each pair of clips placed in the same story as a decision gives the clip-level scores in Table~\ref{tab:merge}.
+
+\begin{table}[H]
+\centering
+\caption{Story merging, test recording 1.}
+\label{tab:merge}
+\begin{tabular}{lcccccc}
+\toprule
+& TP & FP & FN & Precision & Recall & F1 \\
+\midrule
+Clip level & 74 & 10 & 7 & 0.88 & 0.91 & 0.90 \\
+\bottomrule
+\end{tabular}
+\\[4pt]
+\small Story level: 5 of 6 produced stories single-topic (83.3\,\%); 6 produced vs.\ 7 in the ground truth.
+\end{table}
+
+\textbf{A note on the original figures.} In the original project report, this table listed the precision, recall and F1 as 88.88, 0.86 and 0.92. Recomputing from the same TP, FP and FN counts gives 0.88, 0.91 and 0.90, the values used here. The original segmentation table also had three average clip lengths that did not match the durations and clip counts; Table~\ref{tab:seg} gives the corrected values.
+
+\subsection{Retrieval}
+Figure~\ref{fig:gui} shows two views of the generated library: the story list, and a search for ``poll''. In one example, a story about Vijay Mallya was filed as \texttt{vijay\_malaya\_who\_owes\_banks\_9000\_crore.mp4}, and its keywords included \emph{kingfisher airlines}, \emph{formula one}, \emph{silverstone} and \emph{central bureau of investigation}. All GUI functions (title, summary and thumbnail display, keyword and title search, playback) worked as intended. The library of a one-hour recording loaded in under 3~s.
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}[b]{0.49\textwidth}\centering\includegraphics[width=\textwidth]{gui_search_vijay.png}\caption{Story list}\end{subfigure}\hfill
+\begin{subfigure}[b]{0.49\textwidth}\centering\includegraphics[width=\textwidth]{gui_search_poll.png}\caption{Search: ``poll''}\end{subfigure}
+\caption{The story browser.}
+\label{fig:gui}
+\end{figure}
+
+% ------------------------------------------------------------------
+\section{Discussion}
+\begin{itemize}
+\item \textbf{ASR spelling variants.} Whisper spelled the same name in several ways from clip to clip (\emph{vijay malaya}, \emph{malia}, \emph{mahalya}, \emph{mahalaya}; Figure~\ref{fig:log}). The story still held together, because neighbouring clips shared other entities and the look-ahead bridged the clips that shared none. Fuzzy string matching, or comparing sentence embeddings instead of exact keywords, would make merging less dependent on spelling.
+\item \textbf{Parallel stories.} The one merging failure came from two topics that share entities, such as a sports and a political story both mentioning India. Entity overlap alone cannot separate them. Topic embeddings or the on-screen headline text could.
+\item \textbf{Caption-box assumption.} Stage A relies on a channel keeping one stable caption box. It is fast and needs no training, but it misclassifies commercials with their own lower-third text, and it would need re-checking on channels whose layout changes during a bulletin.
+\item \textbf{Cost.} Whisper runs twice, in stages C and D. Caching the stage C transcripts and reusing them in stage D would halve the ASR time.
+\end{itemize}
+
+\section{Conclusion}
+The pipeline segments hour-long news recordings into stories without any training data or manual tags, by combining a visual cue (the caption box), an audio cue (speech pauses with a picture change) and a language cue (shared named entities). It removed commercials with a precision of 0.83 and a recall of 0.86, and five of the six stories it produced on the annotated recording were single-topic. The resulting library can be searched and played through a simple GUI.
+
+\begin{thebibliography}{9}\small
+\bibitem{haloi2019unsup} P.~Haloi, M.~Bordoloi, M.~K.~Bhuyan, ``Unsupervised broadcast news video shot segmentation and classification,'' 2019.
+\bibitem{haloi2019text} P.~Haloi, R.~Gadde, M.~K.~Bhuyan, ``News video indexing and story unit segmentation using text cue,'' 2019.
+\bibitem{haloi2020shot} P.~Haloi, M.~K.~Bhuyan et~al., ``A novel algorithm for shot boundary detection and segmentation of broadcast news videos,'' 2020.
+\bibitem{whisper} A.~Radford et~al., ``Robust speech recognition via large-scale weak supervision'' (Whisper), 2022.
+\bibitem{bart} M.~Lewis et~al., ``BART: denoising sequence-to-sequence pre-training for natural language generation, translation, and comprehension,'' ACL 2020.
+\end{thebibliography}
+
+\end{document}
